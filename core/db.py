@@ -1,6 +1,8 @@
 # core/db.py - 数据库连接与初始化
 
+import functools
 import sqlite3
+import threading
 import os
 from config.settings import CONFIG
 
@@ -10,18 +12,42 @@ BACKUP_DIR = os.path.join(BASE_DIR, CONFIG.get("backup_dir", "backups"))
 os.makedirs(BACKUP_DIR, exist_ok=True)
 
 
+def synchronized(method):
+    """Run a Database-backed method under the shared connection lock.
+
+    The sqlite connection is created once in the main thread, but Flask
+    (REST API) and FastMCP serve requests in worker threads. With
+    check_same_thread=False the connection may be used from any thread,
+    but concurrent use must still be serialized or writes hit
+    "database is locked". Every method that touches the connection must
+    be wrapped with this. RLock (not Lock): methods call each other and
+    helpers (e.g. auto_extract -> remember_tag), so it must re-enter.
+    """
+    @functools.wraps(method)
+    def wrapper(self, *args, **kwargs):
+        with self.db.lock:
+            return method(self, *args, **kwargs)
+    return wrapper
+
+
 class Database:
     _instance = None
 
     def __new__(cls):
         if cls._instance is None:
             cls._instance = super().__new__(cls)
+            # One process-wide lock for the single shared connection.
+            cls._instance.lock = threading.RLock()
             cls._instance.conn = None
             cls._instance.init_db()
         return cls._instance
 
     def init_db(self):
-        self.conn = sqlite3.connect(DB_PATH)
+        # check_same_thread=False: the connection is created in the main
+        # thread but used from Flask/FastMCP worker threads. All access
+        # is serialized through self.lock (see synchronized), so this
+        # is safe.
+        self.conn = sqlite3.connect(DB_PATH, check_same_thread=False)
         self.conn.execute("PRAGMA journal_mode=WAL")
         self._create_tables()
 

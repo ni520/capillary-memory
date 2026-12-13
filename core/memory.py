@@ -6,7 +6,7 @@ from datetime import datetime, timedelta
 from typing import Dict, List, Optional, Any
 
 from config.settings import CONFIG
-from core.db import Database
+from core.db import Database, synchronized
 from core.models import Tag, Node, Project
 from core.inference import InferenceEngine
 from utils.text_utils import TextUtils
@@ -25,6 +25,7 @@ class MemorySystem:
         self._target_session_group = None
         self._init_scene_packs()
 
+    @synchronized
     def _init_scene_packs(self):
         """初始化场景包到数据库"""
         cur = self.conn.cursor()
@@ -38,6 +39,7 @@ class MemorySystem:
         self.conn.commit()
 
     # ===== 会话组管理 =====
+    @synchronized
     def _get_active_session_group(self) -> str:
         try:
             if self._force_new_session:
@@ -62,6 +64,7 @@ class MemorySystem:
         except Exception:
             return f"sess_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
 
+    @synchronized
     def _get_session_tags(self, session_group: str) -> Dict:
         try:
             cur = self.conn.cursor()
@@ -79,11 +82,13 @@ class MemorySystem:
         except Exception:
             return {"L0": [], "L1": [], "L2": []}
 
+    @synchronized
     def new_session(self) -> Dict:
         self._force_new_session = True
         self._target_session_group = None
         return {"status": "✅ 已切换到新话题"}
 
+    @synchronized
     def set_session_group(self, group_id: str) -> Dict:
         if not group_id:
             return {"status": "error", "message": "会话组ID不能为空"}
@@ -99,6 +104,7 @@ class MemorySystem:
             return {"status": "error", "message": str(e)}
 
     # ===== 记忆操作 =====
+    @synchronized
     def remember_tag(self, tag: str, context: str, mem_type: str = 'fact',
                      importance: float = 0.5, session_id: str = None,
                      source: str = 'fact', confidence: float = None) -> Dict:
@@ -156,6 +162,7 @@ class MemorySystem:
         except Exception as e:
             return {"error": f"保存记忆失败: {e}"}
 
+    @synchronized
     def recall(self, keyword: str) -> Dict:
         if not keyword or keyword.strip() == "":
             return {"status": "error", "message": "关键词不能为空"}
@@ -256,6 +263,7 @@ class MemorySystem:
         except Exception as e:
             return {"status": "error", "message": f"搜索失败: {e}"}
 
+    @synchronized
     def _update_access(self, tag_id: int):
         try:
             cur = self.conn.cursor()
@@ -267,6 +275,7 @@ class MemorySystem:
         except Exception:
             pass
 
+    @synchronized
     def _trigger_scene_reasoning(self, keyword: str):
         try:
             cur = self.conn.cursor()
@@ -285,6 +294,7 @@ class MemorySystem:
             return None
 
     # ===== 自动提取记忆 =====
+    @synchronized
     def auto_extract(self, text: str) -> Dict:
         if not text or len(text.strip()) < 2:
             return {"status": "skipped", "reason": "文本太短"}
@@ -321,16 +331,20 @@ class MemorySystem:
             return {"status": "error", "message": str(e)}
 
     # ===== 推理验证接口 =====
+    @synchronized
     def verify_inference(self, tag: str, session_id: str) -> Dict:
         return self.inference.verify_inference(tag, session_id)
 
+    @synchronized
     def check_conflict(self, tag: str, context: str) -> Dict:
         return self.inference.check_conflict(tag, context)
 
+    @synchronized
     def get_inference_stats(self) -> Dict:
         return self.inference.get_inference_stats()
 
     # ===== 自动遗忘 =====
+    @synchronized
     def auto_forget(self) -> Dict:
         try:
             cur = self.conn.cursor()
@@ -357,21 +371,9 @@ class MemorySystem:
 
             cur.execute("UPDATE tags SET layer='L1' WHERE layer='L0' AND visibility < 0.1 AND type != 'preference'")
 
-            cur.execute("SELECT COUNT(*) FROM tags WHERE layer='L0'")
-            l0_count = cur.fetchone()[0]
-            promoted = 0
-            if l0_count < 8:
-                needed = 8 - l0_count
-                cur.execute("""
-                    SELECT id FROM tags
-                    WHERE layer='L1' AND type != 'preference'
-                    ORDER BY visibility DESC, access_count DESC
-                    LIMIT ?
-                """, (needed,))
-                for r in cur.fetchall():
-                    cur.execute("UPDATE tags SET layer='L0', visibility=1.0 WHERE id=?", (r[0],))
-                    promoted += 1
-
+            # 先归档并删除已彻底遗忘的标签（visibility = 0），再给 L0 补位。
+            # 顺序反了会导致死亡标签被提回 L0 且 visibility 被重置为 1.0，
+            # 等于把已经忘掉的记忆复活。
             cur.execute("""
                 INSERT INTO chat_logs (session_id, timestamp, raw_text, tags)
                 SELECT 'archived_' || id, timestamp, context, '["' || tag || '"]'
@@ -380,6 +382,22 @@ class MemorySystem:
             """)
             archived = cur.rowcount
             cur.execute("DELETE FROM tags WHERE visibility = 0 AND type != 'preference'")
+
+            cur.execute("SELECT COUNT(*) FROM tags WHERE layer='L0'")
+            l0_count = cur.fetchone()[0]
+            promoted = 0
+            if l0_count < 8:
+                needed = 8 - l0_count
+                cur.execute("""
+                    SELECT id FROM tags
+                    WHERE layer='L1' AND type != 'preference' AND visibility > 0
+                    ORDER BY visibility DESC, access_count DESC
+                    LIMIT ?
+                """, (needed,))
+                for r in cur.fetchall():
+                    # 只提升层级，不重置透明度：保留衰减后的值
+                    cur.execute("UPDATE tags SET layer='L0' WHERE id=?", (r[0],))
+                    promoted += 1
 
             self.conn.commit()
             return {
@@ -392,6 +410,7 @@ class MemorySystem:
             return {"status": "error", "message": str(e)}
 
     # ===== 用户画像 =====
+    @synchronized
     def set_user_profile(self, key: str, value: str) -> Dict:
         try:
             cur = self.conn.cursor()
@@ -402,6 +421,7 @@ class MemorySystem:
         except Exception as e:
             return {"status": "error", "message": str(e)}
 
+    @synchronized
     def get_user_profile(self, key: str = None) -> Dict:
         try:
             cur = self.conn.cursor()
@@ -415,6 +435,7 @@ class MemorySystem:
             return {}
 
     # ===== 自动注入上下文 =====
+    @synchronized
     def inject_context(self, user_input: str = None) -> str:
         """生成自动注入的上下文（L0+L1+画像+场景推理）"""
         try:
@@ -460,6 +481,7 @@ class MemorySystem:
             return f"⚠️ 生成上下文失败: {e}"
 
     # ===== 其他 =====
+    @synchronized
     def list_tags(self) -> Dict:
         try:
             cur = self.conn.cursor()
@@ -484,6 +506,7 @@ class MemorySystem:
         except Exception as e:
             return {"error": str(e)}
 
+    @synchronized
     def delete_tag(self, tag: str) -> Dict:
         if not tag:
             return {"error": "标签名不能为空"}
@@ -497,6 +520,7 @@ class MemorySystem:
             return {"error": str(e)}
 
     # ===== 项目层 =====
+    @synchronized
     def create_project(self, name: str) -> Dict:
         if not name:
             return {"error": "项目名称不能为空"}
@@ -516,6 +540,7 @@ class MemorySystem:
         except Exception as e:
             return {"error": str(e)}
 
+    @synchronized
     def add_node(self, project_id: int, name: str, parent_id: int = None) -> Dict:
         if not name:
             return {"error": "节点名称不能为空"}
@@ -538,6 +563,7 @@ class MemorySystem:
         except Exception as e:
             return {"error": str(e)}
 
+    @synchronized
     def complete_node(self, node_id: int, summary: str) -> Dict:
         try:
             cur = self.conn.cursor()
@@ -551,6 +577,7 @@ class MemorySystem:
         except Exception as e:
             return {"error": str(e)}
 
+    @synchronized
     def project_summary(self, project_id: int) -> Dict:
         try:
             cur = self.conn.cursor()
@@ -573,6 +600,7 @@ class MemorySystem:
         except Exception as e:
             return {"error": str(e)}
 
+    @synchronized
     def list_projects(self) -> Dict:
         try:
             cur = self.conn.cursor()
@@ -581,6 +609,7 @@ class MemorySystem:
         except Exception as e:
             return {"error": str(e)}
 
+    @synchronized
     def get_active_node(self, project_id: int) -> Dict:
         try:
             cur = self.conn.cursor()

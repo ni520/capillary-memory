@@ -4,7 +4,7 @@ import re
 from datetime import datetime
 from typing import Dict, List, Tuple, Optional
 from config.settings import CONFIG
-from core.db import Database
+from core.db import Database, synchronized
 from core.models import Tag
 
 
@@ -63,6 +63,7 @@ class InferenceEngine:
 
         return min(confidence, 0.9)  # 推理最高不超过0.9
 
+    @synchronized
     def verify_inference(self, tag: str, verified_by: str) -> Dict:
         """
         用户确认推理，升级为事实
@@ -92,6 +93,7 @@ class InferenceEngine:
             "message": f"未找到推理标签: {tag}，或它已经是事实"
         }
 
+    @synchronized
     def check_conflict(self, new_tag: str, new_context: str) -> Dict:
         """
         检查新信息是否与已有事实冲突
@@ -122,6 +124,7 @@ class InferenceEngine:
             "resolution": "请用户确认: 保留旧事实还是用新信息覆盖"
         }
 
+    @synchronized
     def get_inference_stats(self) -> Dict:
         """获取推理统计"""
         cur = self.conn.cursor()
