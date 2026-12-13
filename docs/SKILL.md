@@ -35,7 +35,7 @@ tags: [memory, ai-agent, long-term-memory, reasoning, mcp]
                ▼
 ┌─────────────────────────────────────────────────┐
 │         场景推理引擎 (Scene Reasoning)            │
-│  • 178个预定义场景包（打车/约会/电商/内容创作等）   │
+│  • 150个预定义场景包（打车/约会/电商/内容创作等）   │
 │  • 自动推导 forward/backward/emotion/variants    │
 └──────────────┬──────────────────────────────────┘
                │
@@ -92,7 +92,7 @@ pip install -r requirements-vector.txt
 
 ### 2. 配置调整
 
-编辑 `config.py` 文件，根据需求调整参数：
+编辑 `config/settings.py` 文件，根据需求调整参数：
 
 ```python
 CONFIG = {
@@ -109,7 +109,7 @@ CONFIG = {
 #### 方式一：MCP 服务器（推荐，供 Claude/Cursor/Qoder 使用）
 
 ```bash
-python mcp_server.py
+python servers/mcp_server.py
 ```
 
 在 Claude Desktop / Cursor 中配置 MCP：
@@ -119,7 +119,7 @@ python mcp_server.py
   "mcpServers": {
     "vascular-memory": {
       "command": "python",
-      "args": ["C:\\path\\to\\capillary-memory\\mcp_server.py"]
+      "args": ["C:\\path\\to\\capillary-memory\\servers\\mcp_server.py"]
     }
   }
 }
@@ -128,7 +128,7 @@ python mcp_server.py
 #### 方式二：REST API 服务器（供 DeepSeek/豆包/自定义脚本使用）
 
 ```bash
-python api_server.py
+python servers/api_server.py
 ```
 
 访问 `http://127.0.0.1:5000` 查看 API 文档。
@@ -138,14 +138,15 @@ python api_server.py
 ### 场景 1：日常对话记忆
 
 ```python
-from memory import MemorySystem
+from core.memory import MemorySystem
 
 ms = MemorySystem()
 
 # AI 自动提取关键信息
 result = ms.auto_extract("我明天要去杭州出差，需要订高铁票")
 print(result)
-# 输出：{"status": "ok", "extracted_tags": [{"tag": "杭州出差", "context": "..."}]}
+# 输出：{"status": "extract_complete", "extracted": [{"status": "记住啦", "tag": "明天", ...}, {"status": "记住啦", "tag": "杭州", ...}, {"status": "记住啦", "tag": "出差", ...}], "source": "inference", "confidence": 0.3, "importance": 0.5}
+# 注意：输出键是 extracted（不是 extracted_tags），标签是 jieba 分词结果，不会合并成"杭州出差"
 
 # 手动记住一个事实
 ms.remember_tag("摄影师老王", "西湖拍照时的摄影师，技术很好", mem_type="fact", importance=0.8)
@@ -153,7 +154,7 @@ ms.remember_tag("摄影师老王", "西湖拍照时的摄影师，技术很好",
 # 回忆并推理
 recall_result = ms.recall("西湖")
 print(recall_result)
-# 输出：包含"西湖拍照"场景链 + 相关标签 + 用户画像
+# 输出：相关标签 + 用户画像（"西湖"本身不是场景包，不触发场景链；场景链要靠"拍照"这类场景关键词触发）
 ```
 
 ### 场景 2：项目管理（L1 精炼包）
@@ -191,16 +192,15 @@ session_tags = ms._get_session_tags("sess_20260625_010000")
 ### 场景 4：场景推理链
 
 ```python
-# 搜索预定义场景
-scene = ms.search_scene("约会")
+# 触发预定义场景推理（内部方法：按子串匹配关键词）
+scene = ms._trigger_scene_reasoning("约会")
 print(scene)
-# 输出：{"forward": "紧张→提前到→注意穿着→见面→找话题→聊→结束→复盘", 
-#        "backward": "对对方感兴趣→想发展关系", 
-#        "emotion": "紧张", 
+# 输出：{"tag": "约会", "forward": "紧张→提前到→注意穿着→见面→找话题→聊→结束→复盘",
+#        "backward": "对对方感兴趣→想发展关系",
+#        "emotion": "紧张",
 #        "variants": ["聊得好", "冷场"]}
-
-# 动态生成新场景
-new_scene = ms.generate_scene_pack("露营", "和朋友去郊外露营")
+# 注意：ms.search_scene() 和 ms.generate_scene_pack() 并不存在；
+# 场景推理只做子串匹配，关键词必须包含场景名（如"约会"），没有向量/语义联想。
 ```
 
 ### 场景 5：自动遗忘
@@ -218,17 +218,17 @@ archived = [t for t in tags["tags"] if t["visibility"] < 0.1]
 
 ```python
 # 设置用户偏好
-ms.set_profile("职业", "电商运营")
-ms.set_profile("目标利润率", "30%")
+ms.set_user_profile("职业", "电商运营")
+ms.set_user_profile("目标利润率", "30%")
 
 # 获取画像
-profile = ms.get_profile()
+profile = ms.get_user_profile()
 print(profile)
 ```
 
 ## REST API 接口列表
 
-所有接口均返回 JSON 格式。
+所有接口均返回 JSON 格式。共 17 条路由（含 `GET /`）。
 
 ### 点状记忆
 
@@ -237,7 +237,12 @@ print(profile)
 - `GET /list_tags` - 列出所有标签
 - `POST /delete_tag` - 删除一个标签
 - `POST /auto_extract` - 自动提取记忆
-- `POST /set_importance` - 设置标签重要性
+
+### 推理验证
+
+- `POST /verify_inference` - 确认推理为事实
+- `POST /check_conflict` - 检查冲突
+- `GET /inference_stats` - 推理统计
 
 ### 会话组
 
@@ -251,40 +256,23 @@ print(profile)
 - `POST /complete_node` - 完成节点
 - `POST /project_summary` - 项目总结
 - `GET /list_projects` - 列出项目
-- `POST /active_node` - 活跃节点
-- `GET /get_latest_summary` - 最新精炼包
-
-### L2 原始记录
-
-- `POST /save_chat_log` - 保存聊天记录
-- `POST /get_chat_log` - 获取聊天记录
-- `POST /get_chat_log_by_tag` - 按标签获取记录
-
-### 场景包
-
-- `POST /search_scene` - 搜索场景
-- `POST /generate_scene_pack` - 生成场景包
-
-### 用户画像
-
-- `POST /set_profile` - 设置画像
-- `POST /get_profile` - 获取画像
 
 ### 其他
 
 - `POST /auto_forget` - 触发遗忘
-- `POST /inject_context` - 生成自动注入上下文
 
 ## MCP Tools 列表
 
-当通过 MCP 协议接入时，可用工具包括：
+当通过 MCP 协议接入时，可用工具包括（共 16 个）：
 
 - `remember_tag` - 记住标签
 - `recall` - 回忆推理
 - `list_tags` - 列出标签
 - `delete_tag` - 删除标签
 - `auto_extract` - 自动提取
-- `set_importance` - 设置重要性
+- `verify_inference` - 确认推理为事实
+- `check_conflict` - 检查冲突
+- `get_inference_stats` - 推理统计
 - `new_session` - 新会话
 - `set_session_group` - 切换会话组
 - `create_project` - 创建项目
@@ -292,17 +280,7 @@ print(profile)
 - `complete_node` - 完成节点
 - `project_summary` - 项目总结
 - `list_projects` - 列出项目
-- `active_node` - 活跃节点
-- `get_latest_summary` - 最新精炼包
-- `save_chat_log` - 保存聊天记录
-- `get_chat_log` - 获取聊天记录
-- `get_chat_log_by_tag` - 按标签获取
-- `search_scene` - 搜索场景
-- `generate_scene_pack` - 生成场景包
-- `set_profile` - 设置画像
-- `get_profile` - 获取画像
 - `auto_forget` - 触发遗忘
-- `inject_context` - 注入上下文
 
 ## 高级特性
 
@@ -325,7 +303,7 @@ print(profile)
 
 不同话题的记忆会被归入不同的 `session_group`，避免跨话题干扰。默认 30 分钟内的对话属于同一会话组。
 
-### 4. 178 个预定义场景包
+### 4. 150 个预定义场景包
 
 涵盖出行、餐饮、工作、学习、情感、电商、内容创作等领域，每个场景包含：
 - `forward`：正向流程链
@@ -359,7 +337,7 @@ print(profile)
 **A：** 
 - **claude-mem** 专为 Claude Code 设计，侧重代码上下文记忆
 - **Mem0** 是通用记忆层，支持多平台但不够垂直
-- **血管状记忆** 的核心差异是"推理优先"——通过 178 个预定义场景包实现逻辑链推导，而非单纯依赖向量相似度
+- **血管状记忆** 的核心差异是"推理优先"——通过 150 个预定义场景包实现逻辑链推导，而非单纯依赖向量相似度
 
 ### Q2：向量搜索必须安装吗？
 
@@ -375,7 +353,7 @@ print(profile)
 
 ### Q5：如何自定义场景包？
 
-**A：** 编辑 `memory.py` 中的 `SCENE_PACKS` 字典，按照现有格式添加新场景即可。
+**A：** 编辑 `core/scene_packs.py` 中的 `SCENE_PACKS` 字典，按照现有格式添加新场景即可。
 
 ## 适用场景
 
@@ -402,7 +380,7 @@ MIT License
 ## 更新日志
 
 ### v3.2.2 (当前版本)
-- 新增 178 个预定义场景包
+- 新增 150 个预定义场景包
 - 优化日常废话过滤逻辑
 - 修复逻辑连词不当标签问题
 - 增强数字数据提取能力

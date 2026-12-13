@@ -8,6 +8,11 @@ from core.db import Database, synchronized
 from core.models import Tag
 
 
+def _escape_like(keyword: str) -> str:
+    """转义 LIKE 通配符：用户输入的百分号、下划线、反斜杠不应被当作通配符"""
+    return keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class InferenceEngine:
     """推理引擎：负责推理、验证、事实升级"""
 
@@ -100,13 +105,14 @@ class InferenceEngine:
         """
         cur = self.conn.cursor()
 
-        # 查找相似事实
+        # 查找相似事实（先转义 LIKE 通配符，避免 '%' 匹配全部）
+        like_pattern = f"%{_escape_like(new_tag)}%"
         cur.execute("""
             SELECT tag, context, source, confidence
             FROM tags
-            WHERE source = 'fact' AND (tag LIKE ? OR context LIKE ?)
+            WHERE source = 'fact' AND (tag LIKE ? ESCAPE '\\' OR context LIKE ? ESCAPE '\\')
             LIMIT 5
-        """, (f'%{new_tag}%', f'%{new_tag}%'))
+        """, (like_pattern, like_pattern))
 
         conflicts = []
         for row in cur.fetchall():
@@ -135,14 +141,25 @@ class InferenceEngine:
         cur.execute("SELECT COUNT(*) FROM tags WHERE source = 'inference'")
         inference_count = cur.fetchone()[0]
 
+        # 已验证的推理：曾是推理、后被用户确认为事实（verified_by 非空）
+        cur.execute("""
+            SELECT COUNT(*) FROM tags
+            WHERE source = 'fact' AND verified_by IS NOT NULL AND verified_by != ''
+        """)
+        verified_count = cur.fetchone()[0]
+
         cur.execute("""
             SELECT AVG(confidence) FROM tags WHERE source = 'inference'
         """)
         avg_confidence = cur.fetchone()[0] or 0
 
+        # 验证率 = 已验证 /（已验证 + 待验证推理），之前算的是推理占比，是反的
+        denominator = verified_count + inference_count
+        verified_rate = round(verified_count / denominator * 100, 1) if denominator > 0 else 0
+
         return {
             "facts": fact_count,
             "inferences": inference_count,
             "avg_inference_confidence": round(avg_confidence, 2),
-            "verified_rate": round(inference_count / (fact_count + inference_count) * 100, 1) if (fact_count + inference_count) > 0 else 0
+            "verified_rate": verified_rate
         }

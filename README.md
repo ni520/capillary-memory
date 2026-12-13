@@ -18,7 +18,7 @@
 
 | 你的方案 | 做了什么 | 解决了什么痛点 |
 |----------|----------|---------------|
-| **推理优先** | 用户说"西湖",AI 自动推理出"拍照→找角度→调参数→存图"完整场景链 | 纯向量检索只有语义联想,没有逻辑链条 |
+| **推理优先** | 用户说"拍照",AI 自动推理出"找角度→调参数→摆姿势→拍→看效果→不满意重拍→满意→存图"完整场景链 | 纯向量检索只有语义联想,没有逻辑链条 |
 | **向量后置** | 语义联想只作为补充,不参与逻辑判断 | 避免"联想飞了",召回无关内容 |
 | **做减法** | 不存原文,只存精炼包+标签,需细节时按需调取 L2 | Token 爆炸、成本高 |
 | **透明度遗忘** | 记忆随使用频率自动淡出,不是删除,是"淡出" | 要么全删要么全留,无法模拟人脑遗忘 |
@@ -28,14 +28,14 @@
 
 ## ✨ 它能做什么？
 
-- ✅ 用户说"西湖",AI 推理出"拍照、老王、晴天、反光板"整条场景链
-- ✅ 用户说"湖滨咔嚓",语义联想"西湖拍照",触发推理链
+- ✅ 用户说"拍照",AI 推理出"找角度→调参数→摆姿势→拍→看效果→不满意重拍→满意→存图"整条场景链
+- ✅ 提到场景关键词时按子串匹配触发推理链（本系统无向量/语义联想，"湖滨咔嚓"这类说法触发不了任何场景）
 - ✅ 多轮对话中自动记住上下文,不靠长窗口
 - ✅ 长期项目自动生成精炼包,越用越聪明
 - ✅ 本地部署,数据不出电脑
 - ✅ 支持 MCP 协议(Claude/Cursor/Qoder 可直接调用)
 - ✅ 提供 REST API(DeepSeek/豆包/自定义脚本可接入)
-- ✅ 178 个预定义场景包(出行/餐饮/工作/电商/内容创作等)
+- ✅ 150 个预定义场景包(出行/餐饮/工作/电商/内容创作等)
 
 ---
 
@@ -49,7 +49,7 @@
                ▼
 ┌─────────────────────────────────────────────────┐
 │         场景推理引擎 (Scene Reasoning)            │
-│  • 178个预定义场景包(打车/约会/电商/内容创作等)   │
+│  • 150个预定义场景包(打车/约会/电商/内容创作等)   │
 │  • 自动推导 forward/backward/emotion/variants    │
 └──────────────┬──────────────────────────────────┘
                │
@@ -113,7 +113,7 @@ pip install -r requirements-vector.txt
 
 ### 4. 配置调整(可选)
 
-编辑 `config.py` 文件:
+编辑 `config/settings.py` 文件:
 
 ```python
 CONFIG = {
@@ -129,7 +129,7 @@ CONFIG = {
 #### 方式一:MCP 服务器(推荐,供 Claude/Cursor/Qoder 使用)
 
 ```bash
-python mcp_server.py
+python servers/mcp_server.py
 ```
 
 在 Claude Desktop / Cursor 中配置 MCP:
@@ -139,7 +139,7 @@ python mcp_server.py
   "mcpServers": {
     "vascular-memory": {
       "command": "python",
-      "args": ["C:\\path\\to\\capillary-memory\\mcp_server.py"]
+      "args": ["C:\\path\\to\\capillary-memory\\servers\\mcp_server.py"]
     }
   }
 }
@@ -148,7 +148,7 @@ python mcp_server.py
 #### 方式二:REST API 服务器(供 DeepSeek/豆包/自定义脚本使用)
 
 ```bash
-python api_server.py
+python servers/api_server.py
 ```
 
 访问 `http://127.0.0.1:5000` 查看 API 文档。
@@ -160,14 +160,15 @@ python api_server.py
 ### 场景 1:日常对话记忆
 
 ```python
-from memory import MemorySystem
+from core.memory import MemorySystem
 
 ms = MemorySystem()
 
 # AI 自动提取关键信息
 result = ms.auto_extract("我明天要去杭州出差,需要订高铁票")
 print(result)
-# 输出:{"status": "ok", "extracted_tags": [{"tag": "杭州出差", "context": "..."}]}
+# 输出：{"status": "extract_complete", "extracted": [{"status": "记住啦", "tag": "明天", ...}, {"status": "记住啦", "tag": "杭州", ...}, {"status": "记住啦", "tag": "出差", ...}], "source": "inference", "confidence": 0.3, "importance": 0.5}
+# 注意：输出键是 extracted（不是 extracted_tags），标签是 jieba 分词结果，不会合并成"杭州出差"
 
 # 手动记住一个事实
 ms.remember_tag("摄影师老王", "西湖拍照时的摄影师,技术很好", mem_type="fact", importance=0.8)
@@ -175,7 +176,7 @@ ms.remember_tag("摄影师老王", "西湖拍照时的摄影师,技术很好", m
 # 回忆并推理
 recall_result = ms.recall("西湖")
 print(recall_result)
-# 输出:包含"西湖拍照"场景链 + 相关标签 + 用户画像
+# 输出：相关标签 + 用户画像（"西湖"本身不是场景包，不触发场景链；场景链要靠"拍照"这类场景关键词触发）
 ```
 
 ### 场景 2:项目管理(L1 精炼包)
@@ -200,13 +201,15 @@ print(summary)
 ### 场景 3:场景推理链
 
 ```python
-# 搜索预定义场景
-scene = ms.search_scene("约会")
+# 触发预定义场景推理（内部方法：按子串匹配关键词）
+scene = ms._trigger_scene_reasoning("约会")
 print(scene)
-# 输出:{"forward": "紧张→提前到→注意穿着→见面→找话题→聊→结束→复盘", 
-#        "backward": "对对方感兴趣→想发展关系", 
-#        "emotion": "紧张", 
+# 输出：{"tag": "约会", "forward": "紧张→提前到→注意穿着→见面→找话题→聊→结束→复盘",
+#        "backward": "对对方感兴趣→想发展关系",
+#        "emotion": "紧张",
 #        "variants": ["聊得好", "冷场"]}
+# 注意：ms.search_scene() 和 ms.generate_scene_pack() 并不存在；
+# 场景推理只做子串匹配，关键词必须包含场景名（如"约会"），没有向量/语义联想。
 ```
 
 ### 场景 4:自动遗忘
@@ -220,13 +223,13 @@ tags = ms.list_tags()
 archived = [t for t in tags["tags"] if t["visibility"] < 0.1]
 ```
 
-更多示例请查看 [SKILL.md](./SKILL.md)。
+更多示例请查看 [SKILL.md](docs/SKILL.md)。
 
 ---
 
 ## 🔧 REST API 接口列表
 
-所有接口均返回 JSON 格式。
+所有接口均返回 JSON 格式。共 17 条路由（含 `GET /`）。
 
 ### 点状记忆
 - `POST /remember` - 记住一个标签
@@ -235,19 +238,24 @@ archived = [t for t in tags["tags"] if t["visibility"] < 0.1]
 - `POST /delete_tag` - 删除一个标签
 - `POST /auto_extract` - 自动提取记忆
 
+### 推理验证
+- `POST /verify_inference` - 确认推理为事实
+- `POST /check_conflict` - 检查冲突
+- `GET /inference_stats` - 推理统计
+
+### 会话组
+- `POST /new_session` - 新建会话组
+- `POST /set_session` - 切换会话组
+
 ### 项目层(L1)
 - `POST /create_project` - 创建项目
 - `POST /add_node` - 添加节点
 - `POST /complete_node` - 完成节点
 - `POST /project_summary` - 项目总结
+- `GET /list_projects` - 列出项目
 
-### L2 原始记录
-- `POST /save_chat_log` - 保存聊天记录
-- `POST /get_chat_log` - 获取聊天记录
-
-### 场景包
-- `POST /search_scene` - 搜索场景
-- `POST /generate_scene_pack` - 生成场景包
+### 其他
+- `POST /auto_forget` - 触发遗忘
 
 完整 API 文档请访问 `http://127.0.0.1:5000`。
 
@@ -272,7 +280,7 @@ archived = [t for t in tags["tags"] if t["visibility"] < 0.1]
 **A:** 
 - **claude-mem** 专为 Claude Code 设计,侧重代码上下文记忆
 - **Mem0** 是通用记忆层,支持多平台但不够垂直
-- **血管状记忆** 的核心差异是"推理优先"——通过 178 个预定义场景包实现逻辑链推导,而非单纯依赖向量相似度
+- **血管状记忆** 的核心差异是"推理优先"——通过 150 个预定义场景包实现逻辑链推导,而非单纯依赖向量相似度
 
 ### Q2:向量搜索必须安装吗?
 
@@ -288,7 +296,7 @@ archived = [t for t in tags["tags"] if t["visibility"] < 0.1]
 
 ### Q5:如何自定义场景包?
 
-**A:** 编辑 `memory.py` 中的 `SCENE_PACKS` 字典,按照现有格式添加新场景即可。
+**A:** 编辑 `core/scene_packs.py` 中的 `SCENE_PACKS` 字典,按照现有格式添加新场景即可。
 
 ---
 
@@ -318,7 +326,7 @@ MIT License
 ## 📅 更新日志
 
 ### v3.2.2 (当前版本)
-- ✅ 新增 178 个预定义场景包
+- ✅ 新增 150 个预定义场景包
 - ✅ 优化日常废话过滤逻辑
 - ✅ 修复逻辑连词不当标签问题
 - ✅ 增强数字数据提取能力

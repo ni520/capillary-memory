@@ -24,7 +24,7 @@ pip install -r requirements.txt
 ### 第 3 步：运行 Demo
 
 ```bash
-python demo_quick_start.py
+python examples/demo_quick_start.py
 ```
 
 ✅ 完成！你已经体验了核心功能。
@@ -41,7 +41,7 @@ python demo_quick_start.py
 
 **启动：**
 ```bash
-python mcp_server.py
+python servers/mcp_server.py
 ```
 
 **配置 Claude Desktop：**
@@ -51,7 +51,7 @@ python mcp_server.py
   "mcpServers": {
     "vascular-memory": {
       "command": "python",
-      "args": ["C:\\path\\to\\capillary-memory\\mcp_server.py"]
+      "args": ["C:\\path\\to\\capillary-memory\\servers\\mcp_server.py"]
     }
   }
 }
@@ -67,7 +67,7 @@ python mcp_server.py
 
 **启动：**
 ```bash
-python api_server.py
+python servers/api_server.py
 ```
 
 服务将在 `http://127.0.0.1:5000` 运行。
@@ -88,7 +88,7 @@ curl http://127.0.0.1:5000
 创建 `test_memory.py`：
 
 ```python
-from memory import MemorySystem
+from core.memory import MemorySystem
 
 ms = MemorySystem()
 
@@ -161,7 +161,7 @@ Claude 会自动调用 `recall` 工具检索并回答。
 
 ### 场景推理链
 
-系统内置 178 个预定义场景，例如：
+系统内置 150 个预定义场景，例如：
 
 - **约会**：紧张→提前到→注意穿着→见面→找话题→聊→结束→复盘
 - **堵车**：堵在路上→看时间→焦虑→迟到→发消息通知
@@ -183,9 +183,9 @@ Claude 会自动调用 `recall` 工具检索并回答。
 ## 🚀 下一步
 
 1. **阅读完整文档**：查看 [SKILL.md](./SKILL.md)
-2. **查看更多示例**：查看 [EXAMPLES.md](./EXAMPLES.md)
-3. **自定义场景包**：编辑 `memory.py` 中的 `SCENE_PACKS`
-4. **调整配置**：编辑 `config.py` 修改参数
+2. **查看更多示例**：查看 [EXAMPLES.md](../examples/EXAMPLES.md)
+3. **自定义场景包**：编辑 `core/scene_packs.py` 中的 `SCENE_PACKS`
+4. **调整配置**：编辑 `config/settings.py` 修改参数
 
 ---
 
@@ -212,7 +212,7 @@ A: 删除 `memory.db` 文件即可。
 ## 📞 获取帮助
 
 - 查看 [SKILL.md](./SKILL.md) 获取完整文档
-- 查看 [EXAMPLES.md](./EXAMPLES.md) 获取更多代码示例
+- 查看 [EXAMPLES.md](../examples/EXAMPLES.md) 获取更多代码示例
 - 提交 Issue 到 GitHub 仓库
 
 祝你使用愉快！🎉

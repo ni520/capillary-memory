@@ -13,6 +13,11 @@ from utils.text_utils import TextUtils
 from core.scene_packs import SCENE_PACKS
 
 
+def _escape_like(keyword: str) -> str:
+    """转义 LIKE 通配符：用户输入的百分号、下划线、反斜杠不应被当作通配符"""
+    return keyword.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 class MemorySystem:
     """血管状记忆系统核心"""
 
@@ -44,7 +49,7 @@ class MemorySystem:
         try:
             if self._force_new_session:
                 self._force_new_session = False
-                return f"sess_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+                return f"sess_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
             if self._target_session_group:
                 return self._target_session_group
             cur = self.conn.cursor()
@@ -60,9 +65,9 @@ class MemorySystem:
                 last_time = datetime.fromisoformat(row[1])
                 if (now - last_time).total_seconds() < 1800:
                     return row[0]
-            return f"sess_{now.strftime('%Y%m%d_%H%M%S')}"
+            return f"sess_{now.strftime('%Y%m%d_%H%M%S_%f')}"
         except Exception:
-            return f"sess_{datetime.now().strftime('%Y%m%d_%H%M%S')}"
+            return f"sess_{datetime.now().strftime('%Y%m%d_%H%M%S_%f')}"
 
     @synchronized
     def _get_session_tags(self, session_group: str) -> Dict:
@@ -127,6 +132,33 @@ class MemorySystem:
             trigger_words = re.findall(r'[\u4e00-\u9fa5]{2,}', context)[:5]
             trigger_keywords = json.dumps(trigger_words) if trigger_words else '[]'
 
+            # 已存在同名标签则更新，不再重复插入
+            cur.execute("SELECT id, layer FROM tags WHERE tag = ?", (tag,))
+            existing = cur.fetchone()
+            if existing:
+                cur.execute(
+                    """UPDATE tags SET context = ?, type = ?, importance = ?,
+                       last_accessed = ?, access_count = access_count + 1,
+                       trigger_keywords = ?, session_group = ?, source = ?,
+                       confidence = ? WHERE id = ?""",
+                    (context, mem_type, importance, now, trigger_keywords,
+                     session_group, source, confidence, existing[0])
+                )
+                self.conn.commit()
+                cur.execute("UPDATE tags_fts SET context = ?, trigger_keywords = ? WHERE tag = ?",
+                           (context, trigger_keywords, tag))
+                self.conn.commit()
+                return {
+                    "status": "已更新",
+                    "tag": tag,
+                    "layer": existing[1],
+                    "source": source,
+                    "confidence": confidence,
+                    "tag_id": existing[0],
+                    "session_group": session_group,
+                    "updated": True
+                }
+
             cur.execute("SELECT COUNT(*) FROM tags WHERE layer='L0'")
             l0_count = cur.fetchone()[0]
             layer = 'L0' if l0_count < 8 else 'L1'
@@ -163,7 +195,7 @@ class MemorySystem:
             return {"error": f"保存记忆失败: {e}"}
 
     @synchronized
-    def recall(self, keyword: str) -> Dict:
+    def recall(self, keyword: str, session_group: str = None) -> Dict:
         if not keyword or keyword.strip() == "":
             return {"status": "error", "message": "关键词不能为空"}
 
@@ -172,15 +204,16 @@ class MemorySystem:
             results = {"facts": [], "inferences": [], "L2": []}
             reasoning_text = ""
 
-            # 使用 LIKE 模糊匹配（支持中文）
-            like_pattern = f"%{keyword}%"
+            # 使用 LIKE 模糊匹配（支持中文）；先转义用户输入中的 % _ \，
+            # 否则 recall('%') 会把整个记忆库拖出来
+            like_pattern = f"%{_escape_like(keyword)}%"
 
             # 查询 L0
             cur.execute("""
                 SELECT id, tag, context, timestamp, type, visibility, importance,
                        trigger_keywords, session_group, source, confidence
                 FROM tags
-                WHERE layer = 'L0' AND (tag LIKE ? OR context LIKE ?)
+                WHERE layer = 'L0' AND (tag LIKE ? ESCAPE '\\' OR context LIKE ? ESCAPE '\\')
                 ORDER BY importance DESC, access_count DESC
                 LIMIT 20
             """, (like_pattern, like_pattern))
@@ -191,7 +224,7 @@ class MemorySystem:
                 SELECT id, tag, context, timestamp, type, visibility, importance,
                        trigger_keywords, session_group, source, confidence
                 FROM tags
-                WHERE layer = 'L1' AND (tag LIKE ? OR context LIKE ?)
+                WHERE layer = 'L1' AND (tag LIKE ? ESCAPE '\\' OR context LIKE ? ESCAPE '\\')
                 ORDER BY visibility DESC, importance DESC
                 LIMIT 20
             """, (like_pattern, like_pattern))
@@ -200,11 +233,8 @@ class MemorySystem:
             # 合并结果（L0 优先）
             rows = l0_rows + l1_rows
 
-            session_group = None
             for r in rows:
                 self._update_access(r[0])
-                if not session_group:
-                    session_group = r[8] if len(r) > 8 else None
 
                 item = {
                     "tag": r[1],
@@ -221,7 +251,7 @@ class MemorySystem:
                 else:
                     results["inferences"].append(item)
 
-            # 按会话组过滤
+            # 只有显式指定会话组时才按会话组过滤，不再静默丢弃其他会话的匹配
             if session_group:
                 results["facts"] = [f for f in results["facts"] if f.get("session_group") == session_group]
                 results["inferences"] = [i for i in results["inferences"] if i.get("session_group") == session_group]
@@ -238,9 +268,9 @@ class MemorySystem:
             if not results["facts"] and not results["inferences"]:
                 cur.execute("""
                     SELECT raw_text, timestamp, tags FROM chat_logs
-                    WHERE raw_text LIKE ?
+                    WHERE raw_text LIKE ? ESCAPE '\\'
                     ORDER BY timestamp DESC LIMIT 5
-                """, ('%'+keyword+'%',))
+                """, ('%' + _escape_like(keyword) + '%',))
                 l2_rows = cur.fetchall()
                 for r in l2_rows:
                     results["L2"].append({"text": r[0], "timestamp": r[1], "tags": r[2]})

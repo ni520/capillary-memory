@@ -1,4 +1,4 @@
-# core/scene_packs.py - 完整场景包数据（178个）
+# core/scene_packs.py - 完整场景包数据（150个）
 SCENE_PACKS = {
     "打车": {"forward": "上车→行驶→堵车→到达→付款", "backward": "出门前看天气→带伞→手机有电→有钱", "emotion": "着急", "variants": ["早高峰", "下雨", "深夜"]},
     "地铁": {"forward": "进站→安检→刷卡→等车→上车→到站→出站", "backward": "查路线→赶时间→没吃早饭", "emotion": "疲惫", "variants": ["早高峰", "晚高峰"]},
